@@ -31,23 +31,60 @@ const TARGET_MS = 7770;
 const TABLE_NAME = 'leaderboard_records';
 const VALID_MODES = new Set<string>(['sensory', 'blind', 'visible']);
 
-function getSupabaseClient() {
-  const url = process.env.SUPABASE_URL?.trim();
-  const key = (
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_ANON_KEY
-  )?.trim();
+function cleanEnvValue(value?: string): string {
+  return (value ?? '').trim().replace(/^["']|["']$/g, '').trim();
+}
+
+function getSupabaseConfig(): { url: string; key: string } | { configError: string } {
+  const url = cleanEnvValue(process.env.SUPABASE_URL).replace(/\/+$/, '');
+  const key = cleanEnvValue(process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY);
 
   if (!url || !key) {
-    return null;
+    return {
+      configError: 'Vercel 환경 변수에 SUPABASE_URL과 SUPABASE_SERVICE_ROLE_KEY가 설정되어 있지 않습니다.',
+    };
   }
 
+  if (!url.startsWith('https://') || url.includes('supabase.com/dashboard')) {
+    return {
+      configError:
+        'SUPABASE_URL 형식이 올바르지 않습니다. 대시보드 주소가 아닌 Project Settings → Data API의 https://xxxx.supabase.co 주소를 입력해 주세요.',
+    };
+  }
+
+  return { url, key };
+}
+
+function createSupabaseClientFromConfig(url: string, key: string) {
   return createClient(url, key, {
     auth: {
       persistSession: false,
       autoRefreshToken: false,
     },
   });
+}
+
+function formatSupabaseErrorMessage(error: unknown, fallbackPrefix: string): string {
+  const errObj = error as { code?: string; message?: string; status?: number } | null;
+  const code = errObj?.code ?? '';
+  const msg = errObj?.message ?? (error instanceof Error ? error.message : String(error));
+  const lower = msg.toLowerCase();
+
+  if (code === '42501') {
+    return 'Supabase 권한(RLS) 오류로 거부되었습니다. Secret 키를 사용하거나 RLS 정책을 확인해 주세요.';
+  }
+  if (code === '42P01' || code === 'PGRST205') {
+    return 'Supabase에 leaderboard_records 테이블이 존재하지 않습니다. SQL Editor에서 테이블 생성 SQL을 실행해 주세요.';
+  }
+  if (lower.includes('invalid api key') || errObj?.status === 401) {
+    return 'Supabase API 키(SUPABASE_SERVICE_ROLE_KEY)가 올바르지 않습니다. 앞뒤 공백이나 따옴표 없이 다시 확인해 주세요.';
+  }
+  if (lower.includes('fetch failed') || lower.includes('enotfound') || lower.includes('invalid url')) {
+    return 'Supabase URL에 연결할 수 없습니다. SUPABASE_URL 주소(https://xxxx.supabase.co)를 확인해 주세요.';
+  }
+
+  const detail = code ? `${code}: ${msg.slice(0, 80)}` : msg.slice(0, 80);
+  return `${fallbackPrefix} (${detail})`;
 }
 
 function mapSupabaseRow(row: SupabaseRow) {
@@ -111,13 +148,12 @@ function parseBody(rawBody: unknown): Record<string, unknown> | null {
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
-  const supabase = getSupabaseClient();
-  if (!supabase) {
-    res.status(500).json({
-      error: 'Vercel 환경 변수에 SUPABASE_URL과 SUPABASE_SERVICE_ROLE_KEY가 설정되어 있지 않습니다.',
-    });
+  const config = getSupabaseConfig();
+  if ('configError' in config) {
+    res.status(500).json({ error: config.configError });
     return;
   }
+  const supabase = createSupabaseClientFromConfig(config.url, config.key);
 
   if (req.method === 'GET') {
     try {
@@ -165,7 +201,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     } catch (error) {
       console.error('Vercel GET /api/leaderboard failed:', JSON.stringify(error));
       res.status(500).json({
-        error: '순위표를 불러오지 못했습니다. Supabase 설정과 테이블 생성 여부를 확인해 주세요.',
+        error: formatSupabaseErrorMessage(error, '순위표를 불러오지 못했습니다.'),
       });
     }
     return;
@@ -264,19 +300,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         rankInMode,
       });
     } catch (error) {
-      const errObj = error as { code?: string; message?: string } | null;
-      console.error('Vercel POST /api/leaderboard failed:', JSON.stringify(errObj ?? String(error)));
-
-      let userMessage = '기록을 저장하는 중 오류가 발생했습니다. Supabase 설정과 테이블 생성 여부를 확인해 주세요.';
-      if (errObj?.code === '42501') {
-        userMessage =
-          'Supabase 권한(RLS) 오류로 저장이 거부되었습니다. Secret 키를 사용하거나 RLS 정책을 확인해 주세요.';
-      } else if (errObj?.code === '42P01' || errObj?.code === 'PGRST205') {
-        userMessage =
-          'Supabase에 leaderboard_records 테이블이 존재하지 않습니다. SQL Editor에서 테이블 생성 SQL을 실행해 주세요.';
-      }
-
-      res.status(500).json({ error: userMessage });
+      console.error('Vercel POST /api/leaderboard failed:', JSON.stringify(error));
+      res.status(500).json({
+        error: formatSupabaseErrorMessage(error, '기록을 저장하는 중 오류가 발생했습니다.'),
+      });
     }
     return;
   }
