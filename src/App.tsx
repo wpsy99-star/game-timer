@@ -41,12 +41,26 @@ export default function App() {
         limit: '50',
       });
       const response = await fetch(`/api/leaderboard?${params.toString()}`);
-      if (!response.ok) {
-        throw new Error('순위표 데이터를 불러오지 못했습니다.');
+      const rawText = await response.text();
+      let parsed: LeaderboardResponse | { error?: string } | null = null;
+      try {
+        parsed = JSON.parse(rawText) as LeaderboardResponse | { error?: string };
+      } catch {
+        parsed = null;
       }
-      const data = (await response.json()) as LeaderboardResponse;
-      setEntries(data.entries);
-      setStats(data.stats);
+
+      if (!response.ok || !parsed || !('entries' in parsed)) {
+        const message =
+          parsed && 'error' in parsed && parsed.error
+            ? parsed.error
+            : response.status === 404
+              ? '순위표 API(/api/leaderboard)를 찾을 수 없습니다. 최신 코드가 반영되었는지 확인해 주세요.'
+              : '순위표 데이터를 불러오지 못했습니다.';
+        throw new Error(message);
+      }
+
+      setEntries(parsed.entries);
+      setStats(parsed.stats);
     } catch (err) {
       setBoardError(err instanceof Error ? err.message : '순위표 연결에 실패했습니다.');
     } finally {
@@ -92,19 +106,30 @@ export default function App() {
         }),
       });
 
-      const payload = (await response.json()) as SubmitRecordResponse | { error?: string };
-      if (!response.ok) {
-        const message = 'error' in payload && payload.error ? payload.error : '기록 등록에 실패했습니다.';
+      const rawText = await response.text();
+      let payload: SubmitRecordResponse | { error?: string } | null = null;
+      try {
+        payload = JSON.parse(rawText) as SubmitRecordResponse | { error?: string };
+      } catch {
+        payload = null;
+      }
+
+      if (!response.ok || !payload || !('entry' in payload)) {
+        const message =
+          payload && 'error' in payload && payload.error
+            ? payload.error
+            : response.status === 404
+              ? '순위표 API(/api/leaderboard)를 찾을 수 없습니다. 최신 코드가 GitHub와 Vercel에 반영되었는지 확인해 주세요.'
+              : '기록 등록에 실패했습니다.';
         throw new Error(message);
       }
 
-      const saved = payload as SubmitRecordResponse;
-      setHighlightedEntryId(saved.entry.id);
+      setHighlightedEntryId(payload.entry.id);
       await fetchLeaderboard(filter);
 
       return {
-        rankInMode: saved.rankInMode,
-        rankOverall: saved.rankOverall,
+        rankInMode: payload.rankInMode,
+        rankOverall: payload.rankOverall,
       };
     },
     [filter, fetchLeaderboard]
