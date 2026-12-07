@@ -1,0 +1,6 @@
+{
+  "name": "7.77 감각 타이머",
+  "description": "0.00초에서 시작해 정확히 7.77초에 멈추는 감각 타이머 게임과 편차 기반 공유 순위표",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
